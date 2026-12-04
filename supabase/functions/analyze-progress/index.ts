@@ -1,10 +1,20 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
+import { z } from 'npm:zod@3';
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
-};
+const ImageSchema = z.string().min(1).max(15000000).refine(
+  value => /^data:image\/(jpeg|png|webp);base64,/.test(value) || /^https:\/\//.test(value),
+  'Expected an HTTPS image URL or image data'
+);
+const BodySchema = z.object({
+  imageUrl: ImageSchema,
+  beforeImageUrl: ImageSchema.nullish(),
+  intent: z.string().max(100),
+  completedChallenges: z.number().int().nonnegative(),
+  totalChallenges: z.number().int().nonnegative(),
+  roomName: z.string().max(255),
+});
 
 const PROGRESS_MAX = 10;
 const WINDOW_SECONDS = 3600;
@@ -27,10 +37,17 @@ serve(async (req) => {
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
     const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
+    const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
-    if (!LOVABLE_API_KEY) {
-      throw new Error("LOVABLE_API_KEY is not configured");
+    if (!LOVABLE_API_KEY || !SUPABASE_SERVICE_ROLE_KEY) {
+      return new Response(JSON.stringify({ error: 'Server configuration error' }), {
+        status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
+    const parsed = BodySchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return new Response(JSON.stringify({ error: 'Invalid progress request' }), {
+      status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
 
     // Auth detection — use getUser() for cryptographic server-side verification
     const authHeader = req.headers.get("Authorization");
@@ -44,6 +61,9 @@ serve(async (req) => {
           global: { headers: { Authorization: authHeader } },
         });
         const { data: { user }, error } = await supabaseAuth.auth.getUser(token);
+        if (error || !user) return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
         if (!error && user?.id) {
           userId = user.id;
         }
@@ -60,7 +80,7 @@ serve(async (req) => {
       ? `progress:${userId}`
       : `progress:ip:${clientIp}`;
 
-    const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
     const { data: allowed, error: rlError } = await supabaseAdmin.rpc(
       "check_and_increment_rate_limit",
       {
@@ -72,6 +92,9 @@ serve(async (req) => {
 
     if (rlError) {
       console.error("Rate limit check error:", rlError);
+      return new Response(JSON.stringify({ error: 'Please try again shortly' }), {
+        status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     } else if (allowed === false) {
       return new Response(
         JSON.stringify({ error: "Progress photo limit reached. Please wait before trying again." }),
@@ -79,7 +102,7 @@ serve(async (req) => {
       );
     }
 
-    const { imageUrl, beforeImageUrl, intent, completedChallenges, totalChallenges, roomName } = await req.json();
+    const { imageUrl, beforeImageUrl, intent, completedChallenges, totalChallenges, roomName } = parsed.data;
 
     const systemPrompt = `You are TidyMate — a warm, encouraging AI companion for ADHD users.
 The user just uploaded a progress photo of their space mid-session or after finishing.

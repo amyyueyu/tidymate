@@ -573,7 +573,9 @@ const ChallengePage = () => {
     shareSub: string,
     wipImageUrl: string
   ) => {
-    setPraiseData({ praise, bonusPoints, progressLabel, shareTagline, shareReactionPill, shareSub, wipImageUrl });
+    // Signed-in rewards are fixed by the server; guest praise stays unchanged.
+    const awardedBonus = isGuest ? bonusPoints : 25;
+    setPraiseData({ praise, bonusPoints: awardedBonus, progressLabel, shareTagline, shareReactionPill, shareSub, wipImageUrl });
     setShowProgressUpload(false);
     starBurst();
 
@@ -581,14 +583,14 @@ const ChallengePage = () => {
       try {
         await supabase.rpc("add_progress_photo_points" as any, {
           p_room_id: roomId,
-          p_points: bonusPoints,
+          p_points: awardedBonus,
         });
       } catch (err) {
         console.error("Bonus points RPC error:", err);
       }
     }
 
-    toast.success(`+${bonusPoints} bonus points! 🌟`);
+    toast.success(`+${awardedBonus} bonus points! 🌟`);
   };
 
   // Ensure before_image_url is fetched before showing the share card

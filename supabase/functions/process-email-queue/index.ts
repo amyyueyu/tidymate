@@ -1,5 +1,8 @@
 import { sendLovableEmail } from 'npm:@lovable.dev/email-js'
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors'
+import { authenticateCronRequest } from '../_shared/cron-auth.ts'
+import { hasServiceAuthorization } from './auth.ts'
 
 const MAX_RETRIES = 5
 const DEFAULT_BATCH_SIZE = 10
@@ -26,6 +29,17 @@ function getRetryAfterSeconds(error: unknown): number {
 }
 
 Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+  if (!hasServiceAuthorization(req, serviceKey)) {
+    const rejection = authenticateCronRequest(req)
+    if (rejection) return new Response(rejection.body, {
+      status: rejection.status, headers: corsHeaders,
+    })
+  }
+  if (req.method !== 'POST') return new Response('Method not allowed', {
+    status: 405, headers: corsHeaders,
+  })
   const apiKey = Deno.env.get('LOVABLE_API_KEY')
   const supabaseUrl = Deno.env.get('SUPABASE_URL')
   const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
@@ -34,12 +48,11 @@ Deno.serve(async (req) => {
     console.error('Missing required environment variables')
     return new Response(
       JSON.stringify({ error: 'Server configuration error' }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
+      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
-  // Auth: verify_jwt = true in config.toml — Supabase gateway validates the
-  // service role JWT from the pg_cron Authorization header before this runs.
+  // Authentication above is enforced in-function, not by the JWT gateway.
 
   const supabase = createClient(supabaseUrl, supabaseServiceKey)
 
@@ -52,7 +65,7 @@ Deno.serve(async (req) => {
   if (state?.retry_after_until && new Date(state.retry_after_until) > new Date()) {
     return new Response(
       JSON.stringify({ skipped: true, reason: 'rate_limited' }),
-      { headers: { 'Content-Type': 'application/json' } }
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
@@ -235,7 +248,7 @@ Deno.serve(async (req) => {
           // Stop processing — remaining messages stay in queue (VT expires, retried next cycle)
           return new Response(
             JSON.stringify({ processed: totalProcessed, stopped: 'rate_limited' }),
-            { headers: { 'Content-Type': 'application/json' } }
+            { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
 
@@ -251,6 +264,6 @@ Deno.serve(async (req) => {
 
   return new Response(
     JSON.stringify({ processed: totalProcessed }),
-    { headers: { 'Content-Type': 'application/json' } }
+    { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
   )
 })

@@ -45,7 +45,7 @@
      fetchProfile();
    }, [user]);
  
-   const updateProfile = async (updates: Partial<Profile>) => {
+   const updateProfile = async (updates: Pick<Profile, 'display_name'>) => {
      if (!user) return;
  
      const { data, error } = await supabase
